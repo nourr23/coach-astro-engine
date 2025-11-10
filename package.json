@@ -1,0 +1,25 @@
+{
+  "name": "coach-astro-engine",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nourr23/coach-astro-engine.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/nourr23/coach-astro-engine/issues"
+  },
+  "homepage": "https://github.com/nourr23/coach-astro-engine#readme",
+  "type": "module",
+  "dependencies": {
+    "fastify": "^5.6.2",
+    "pino": "^10.1.0"
+  }
+}
