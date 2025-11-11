@@ -1,6 +1,7 @@
 import Fastify from "fastify";
 import { DateTime } from "luxon";
 import { createRequire } from "module";
+import { performance } from "node:perf_hooks";
 
 const require = createRequire(import.meta.url);
 const swe = require("swisseph");
@@ -22,7 +23,7 @@ const SIGNS = [
   "Pisces",
 ];
 
-const TZfallback = process.env.DEFAULT_TIMEZONE || null;
+const TZ_FALLBACK = process.env.DEFAULT_TIMEZONE || null;
 
 function parseTimeToDecimal(timeStr) {
   if (!timeStr) return 0;
@@ -35,8 +36,7 @@ function parseTimeToDecimal(timeStr) {
 
 function normalizeDegree(value) {
   if (value == null || !Number.isFinite(value)) return null;
-  const deg = ((value % 360) + 360) % 360;
-  return deg;
+  return ((value % 360) + 360) % 360;
 }
 
 function degreeToSign(deg) {
@@ -60,8 +60,8 @@ function setEphemerisPath(log) {
 function getJulianDay(dateStr, timeStr, timezone) {
   const isoBase = `${dateStr}T${timeStr || "00:00"}`;
 
-  if (timezone || TZfallback) {
-    const zone = timezone || TZfallback;
+  if (timezone || TZ_FALLBACK) {
+    const zone = timezone || TZ_FALLBACK;
     try {
       const dt = DateTime.fromISO(isoBase, { zone });
       if (dt.isValid) {
@@ -76,7 +76,7 @@ function getJulianDay(dateStr, timeStr, timezone) {
         );
       }
     } catch {
-      // fall through to manual parsing
+      // fallback below
     }
   }
 
@@ -87,15 +87,16 @@ function getJulianDay(dateStr, timeStr, timezone) {
 
 app.get("/health", async () => ({ status: "ok" }));
 
-function setEphePath() {
-  const ephePath =
-    process.env.EPHE_PATH || new URL("../ephe", import.meta.url).pathname;
-  try {
-    swe.swe_set_ephe_path(ephePath);
-  } catch {}
-}
-
 app.post("/astro", async (request, reply) => {
+  const startedAt = performance.now();
+
+  const expectedKey = process.env.ENGINE_API_KEY || null;
+  const authHeader = request.headers.authorization || "";
+  if (expectedKey && authHeader !== `Bearer ${expectedKey}`) {
+    request.log.warn({ ip: request.ip }, "Unauthorized astro request");
+    return reply.code(401).send({ error: "Unauthorized" });
+  }
+
   const {
     date,
     time = null,
@@ -103,48 +104,74 @@ app.post("/astro", async (request, reply) => {
     longitude,
     timezone = null,
   } = request.body || {};
+
   if (!date || latitude === undefined || longitude === undefined) {
+    const endedAt = performance.now();
+    request.log.warn(
+      {
+        ip: request.ip,
+        responseTimeMs: endedAt - startedAt,
+        body: request.body,
+      },
+      "Bad astro request (missing fields)"
+    );
     return reply
       .code(400)
       .send({ error: "Missing required fields: date, latitude, longitude" });
   }
 
   try {
-    setEphePath();
-    const [y, m, d] = String(date)
-      .split("-")
-      .map((n) => Number(n));
-    const hourDec = parseTimeToDecimal(time);
-    const jd = swe.swe_julday(y, m, d, hourDec, swe.SE_GREG_CAL);
+    const ephePath = setEphemerisPath(request.log);
+    const jd = getJulianDay(date, time, timezone);
+    const useSwiss = Boolean(process.env.EPHE_PATH);
+    const flags = useSwiss
+      ? swe.SEFLG_SWIEPH | swe.SEFLG_SPEED
+      : swe.SEFLG_MOSEPH | swe.SEFLG_SPEED;
 
-    const flags = swe.SEFLG_MOSEPH | swe.SEFLG_SPEED; // or SEFLG_SWIEPH for Swiss file mode
     const sun = swe.swe_calc_ut(jd, swe.SE_SUN, flags);
     const moon = swe.swe_calc_ut(jd, swe.SE_MOON, flags);
     const houses = swe.swe_houses(jd, latitude, longitude, "P");
 
-    const sun_deg = sun?.longitude ?? sun?.xx?.[0] ?? null;
-    const moon_deg = moon?.longitude ?? moon?.xx?.[0] ?? null;
-    const asc_deg = houses?.ascendant ?? houses?.ascmc?.[0] ?? null;
+    const sun_deg = normalizeDegree(sun?.longitude ?? sun?.xx?.[0]);
+    const moon_deg = normalizeDegree(moon?.longitude ?? moon?.xx?.[0]);
+    const asc_deg = normalizeDegree(houses?.ascendant ?? houses?.ascmc?.[0]);
 
-    return {
+    const result = {
       sun_deg,
       moon_deg,
       asc_deg,
       sun_sign: degreeToSign(sun_deg),
       moon_sign: degreeToSign(moon_deg),
       asc_sign: degreeToSign(asc_deg),
-      tz_used: timezone ?? null,
+      tz_used: timezone ?? TZ_FALLBACK,
+      ephe_mode: useSwiss ? "SWISS" : "MOSEPH",
     };
+
+    const endedAt = performance.now();
+    request.log.info(
+      {
+        ip: request.ip,
+        responseTimeMs: endedAt - startedAt,
+        ephe_mode: result.ephe_mode,
+      },
+      "Astro computation success"
+    );
+
+    return result;
   } catch (err) {
-    request.log.error({ err }, "astro computation failed");
-    return reply
-      .code(500)
-      .send({
-        error: "astro computation failed",
-        details: String(err?.message || err),
-      });
+    const endedAt = performance.now();
+    request.log.error(
+      { err, ip: request.ip, responseTimeMs: endedAt - startedAt },
+      "Astro computation failed"
+    );
+    return reply.code(500).send({
+      error: "astro computation failed",
+      details: String(err?.message || err),
+      responseTimeMs: endedAt - startedAt,
+    });
   }
 });
+
 const port = process.env.PORT || 8080;
 app.listen({ port, host: "0.0.0.0" }).catch((err) => {
   app.log.error(err);
