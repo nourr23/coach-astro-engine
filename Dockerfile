@@ -1,5 +1,11 @@
 FROM node:20-slim
 
+# Install build tools (needed for swisseph native module)
+RUN apt-get update && apt-get install -y \
+    build-essential \
+    python3 \
+ && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 COPY package*.json ./
